@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Build HEALTH.md, the private project-health page, from the files in the repo.
+
+  python3 scripts/health.py           rebuild HEALTH.md and print the health line
+  python3 scripts/health.py --hook    same, but never fail (used by Claude Code hooks)
+
+Numbers come from files and scripts. Judgement text (health note, next steps, watch-outs)
+comes from health/notes.md, which study agents rewrite at each handback.
+Sections and rules live in health/config.json: add or remove a section there.
+"""
+import datetime as dt
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG = ROOT / "health/config.json"
+NOTES = ROOT / "health/notes.md"
+EXPORT_STATE = ROOT / "health/export_state.json"
+OUT = ROOT / "HEALTH.md"
+ICON = {"red": "🔴", "yellow": "🟡", "green": "🟢"}
+STAGE_ICON = {"done": "■", "waiting": "◐", "on hold": "⏸", "not started": "□"}
+
+
+# ---------------------------------------------------------------- readers
+def table_rows(path):
+    """Rows of the first markdown table in a file, as lists of cell strings."""
+    if not path.exists():
+        return []
+    rows = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("|"):
+            if rows:
+                break
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if all(re.fullmatch(r":?-{3,}:?", c) for c in cells):
+            continue
+        rows.append(cells)
+    return rows[1:]  # drop header
+
+
+def parse_date(text):
+    m = re.search(r"\d{4}-\d{2}-\d{2}", text or "")
+    return dt.date.fromisoformat(m.group(0)) if m else None
+
+
+def progress(study):
+    """Rows of PROGRESS.md and the latest status per milestone id (M1, M2, ...)."""
+    rows = [r for r in table_rows(study / "PROGRESS.md") if len(r) >= 4]
+    latest = {}
+    for r in rows:
+        m = re.match(r"(M\d+)\b", r[1])
+        if m:
+            latest[m.group(1)] = {"date": parse_date(r[0]), "milestone": r[1], "status": r[2], "next": r[3]}
+    return rows, latest
+
+
+def notes_sections():
+    if not NOTES.exists():
+        return {}, ""
+    text = NOTES.read_text(encoding="utf-8")
+    parts = re.split(r"^## (.+)$", text, flags=re.MULTILINE)
+    sections = {parts[i].strip().lower(): parts[i + 1].strip() for i in range(1, len(parts) - 1, 2)}
+    m = re.search(r"^Updated: (.+)$", text, re.MULTILINE)
+    return sections, (m.group(1).strip() if m else "unknown")
+
+
+def phase():
+    m = re.search(r"\*\*(Phase [^*]+?)\.?\*\*", (ROOT / "CLAUDE.md").read_text(encoding="utf-8"))
+    return m.group(1) if m else "Phase unknown"
+
+
+def load_study(path):
+    spec = importlib.util.spec_from_file_location("status_" + path.name.replace("-", "_"), path / "scripts/status.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def recent_commits(n):
+    p = subprocess.run(["git", "log", "--oneline", "-%d" % n], capture_output=True, text=True, cwd=str(ROOT))
+    return p.stdout.strip().splitlines() if p.returncode == 0 else []
+
+
+# ---------------------------------------------------------------- build
+def build(today):
+    cfg = json.loads(CONFIG.read_text())
+    rules = cfg["rules"]
+    studies = []
+    for rel in cfg["studies"]:
+        path = ROOT / rel
+        rows, latest = progress(path)
+        statuses = {k: v["status"] for k, v in latest.items()}
+        st = load_study(path).status(statuses)
+        st.update(rows=rows, latest=latest, decisions=table_rows(path / "DECISIONS.md"), dir=path)
+        studies.append(st)
+
+    # rule-based health
+    red, yellow, waiting = [], [], []
+    for st in studies:
+        red += st["red"]
+        yellow += st["yellow"]
+        for mid, item in st["latest"].items():
+            s = item["status"].lower()
+            days = (today - item["date"]).days if item["date"] else 0
+            if s.startswith("waiting"):
+                waiting.append((st["name"], item, days))
+                if days > rules["waiting_days_yellow"]:
+                    yellow.append("%s has waited on you %d days" % (mid, days))
+            elif s.startswith("on hold"):
+                yellow.append("%s is on hold" % mid)
+            elif s.startswith(("blocked", "stopped", "failed")):
+                red.append("%s is %s" % (mid, item["status"]))
+    colour = "red" if red else ("yellow" if yellow else "green")
+    reasons = red or yellow or ["no rule triggered"]
+
+    override = None
+    for st in studies:
+        for r in st["decisions"]:
+            m = re.match(r"Health override:.*\b(red|yellow|green)\b", r[1] if len(r) > 1 else "", re.IGNORECASE)
+            d = parse_date(r[0])
+            if m and d and (today - d).days <= rules["override_days"]:
+                override = (m.group(1).lower(), r[2] if len(r) > 2 else "", d)
+
+    notes, notes_updated = notes_sections()
+    out = ["# Project health", "",
+           "_Generated by `scripts/health.py` on %s. Do not edit: numbers come from the repo files, "
+           "judgement text from `health/notes.md`._" % today.isoformat(), ""]
+
+    for section in cfg["sections"]:
+        if section == "health":
+            shown = override[0] if override else colour
+            out += ["## %s %s · %s" % (ICON[shown], shown.capitalize(), phase()), ""]
+            out.append("**Rules say %s:** %s." % (colour, "; ".join(reasons)))
+            if override:
+                out.append("**Overridden to %s** on %s: %s" % (override[0], override[2], override[1]))
+            if notes.get("health note"):
+                out.append("**Note** (%s): %s" % (notes_updated, notes["health note"]))
+            out.append("")
+        elif section == "waiting":
+            out += ["## Waiting on you", ""]
+            out += ["- **%s** (%s, %d days): %s" % (i["milestone"], s, d, i["next"]) for s, i, d in waiting] or ["- Nothing."]
+            out.append("")
+        elif section == "pipeline":
+            for st in studies:
+                out += ["## Pipeline: %s" % st["name"], "",
+                        " → ".join("%s %s" % (STAGE_ICON[s["state"]], s["name"]) for s in st["stages"]), "",
+                        "| Stage | State | Detail |", "|---|---|---|"]
+                out += ["| %s | %s | %s |" % (s["name"], s["state"], s["detail"]) for s in st["stages"]]
+                out.append("")
+        elif section == "metrics":
+            out += ["## Metrics", "", "| Metric | Value | Note |", "|---|---|---|"]
+            for st in studies:
+                out += ["| %s | %s | %s |" % m for m in st["metrics"]]
+            out.append("")
+        elif section == "done":
+            out += ["## Done recently", ""]
+            for st in studies:
+                done = [r for r in st["rows"] if r[2].lower().startswith("done")][-cfg["done_recent"]:]
+                out += ["- %s · %s" % (r[0], r[1]) for r in reversed(done)]
+            out += ["- commit `%s`" % c for c in recent_commits(3)]
+            out.append("")
+        elif section == "next":
+            out += ["## Next steps", "", notes.get("next steps") or "_No notes yet._", ""]
+        elif section == "watch":
+            out += ["## Watch out", "", notes.get("watch out") or "_No notes yet._", ""]
+        elif section == "decisions":
+            out += ["## Recent decisions", ""]
+            for st in studies:
+                out += ["- %s · %s" % (r[0], r[1]) for r in st["decisions"][-cfg["decisions_recent"]:][::-1]]
+            out.append("")
+        elif section == "case_study":
+            out += ["## Public case study", ""]
+            stages_done = sum(s["state"] == "done" for st in studies for s in st["stages"])
+            if EXPORT_STATE.exists():
+                es = json.loads(EXPORT_STATE.read_text())
+                last = dt.date.fromisoformat(es["last_export"])
+                behind = stages_done - es.get("stages_done", 0)
+                out.append("- Last exported %s (%d days ago)%s." % (
+                    last, (today - last).days, ", %d stage(s) behind" % behind if behind > 0 else ", up to date"))
+            else:
+                out.append("- Not exported yet. Say \"export\" when you want a new version for review.")
+            out.append("")
+    return "\n".join(out).rstrip() + "\n", colour, reasons
+
+
+def main():
+    hook = "--hook" in sys.argv
+    try:
+        text, colour, reasons = build(dt.date.today())
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != text:
+            OUT.write_text(text, encoding="utf-8")
+        if not hook:
+            print("%s %s: %s" % (ICON[colour], colour, "; ".join(reasons)))
+    except Exception as e:  # a hook must never break the work it watches
+        if not hook:
+            raise
+        sys.stderr.write("health.py skipped: %s\n" % e)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

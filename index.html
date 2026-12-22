@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Venue Growth OS: case study</title><meta name="description" content="How I&#x27;m using a small team of AI agents to find out what to build for small venues, before building it.">
+<style>
+:root{--ink:#1c1b19;--muted:#6b6862;--line:#e4e0d8;--bg:#fbfaf7;--card:#ffffff;--accent:#1f5f5b;--hold:#9a6a12;--done:#1f5f5b}
+@media (prefers-color-scheme:dark){:root{--ink:#ecebe7;--muted:#a19d95;--line:#34322e;--bg:#151513;--card:#1d1c1a;--accent:#7cc4bd;--hold:#e0b25a;--done:#7cc4bd}}
+*{box-sizing:border-box}html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.65 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+main{max-width:46rem;margin:0 auto;padding:4.5rem 1.4rem 5rem}
+header{border-bottom:1px solid var(--line);padding-bottom:2rem;margin-bottom:1rem}
+.kicker,.byline,.meta,.pill,th,.num-label,.num-note,footer,nav{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+.kicker{font-size:.8rem;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin:0 0 .8rem}
+h1{font-size:clamp(2.2rem,6vw,3.2rem);line-height:1.08;margin:0 0 1rem;letter-spacing:-.01em}
+.subtitle{font-size:1.25rem;color:var(--muted);margin:0 0 1.4rem}
+.byline{font-size:.9rem;color:var(--muted)}.byline a{color:var(--ink)}
+nav{font-size:.85rem;margin:1.6rem 0 0;display:flex;flex-wrap:wrap;gap:.4rem 1rem}nav a{color:var(--muted);text-decoration:none}nav a:hover{color:var(--accent)}
+h2{font-size:1.65rem;line-height:1.25;margin:3.6rem 0 1rem;scroll-margin-top:1rem}
+a{color:var(--accent)}code{overflow-wrap:anywhere;font-size:.85em;background:var(--line);padding:.08em .35em;border-radius:4px}
+blockquote{margin:1.5rem 0;padding:.2rem 0 .2rem 1.2rem;border-left:3px solid var(--accent);font-style:italic}
+.steps{list-style:none;padding:0;margin:1.5rem 0;display:grid;gap:.5rem}
+.step{display:flex;gap:.9rem;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.8rem 1rem}
+.step .num{flex:none;width:1.8rem;height:1.8rem;border-radius:50%;display:grid;place-items:center;font:600 .85rem/1 -apple-system,sans-serif;border:1.5px solid var(--line);color:var(--muted)}
+.step.done .num{background:var(--done);border-color:var(--done);color:var(--bg)}.step.current .num{border-color:var(--hold);color:var(--hold)}
+.step-title{font-weight:600;line-height:1.35}.step-means{font-size:.95rem;color:var(--muted);margin-top:.2rem;line-height:1.5}
+.step.done .pill{color:var(--done);border-color:var(--done)}.step.current .pill{color:var(--hold);border-color:var(--hold)}
+.flow{font:500 .85rem/2.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;margin:1.4rem 0;color:var(--muted)}
+.chip{display:inline-block;padding:0 .6rem;border:1px solid var(--line);border-radius:99px;background:var(--card);line-height:1.9;white-space:nowrap}
+.chip.done{color:var(--done);border-color:var(--done)}.chip.current{color:var(--hold);border-color:var(--hold);font-weight:600}
+.arrow{margin:0 .35rem;color:var(--line)}
+.lessons{display:grid;gap:.6rem;margin:1.4rem 0}
+.lesson{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.85rem 1rem}
+.lesson-problem{font-weight:600;line-height:1.4}.lesson-fix{color:var(--muted);font-size:.95rem;margin-top:.3rem;line-height:1.5}
+.more{font-size:.9rem;color:var(--muted);margin-top:.4rem}
+.pipeline{list-style:none;padding:0;margin:1.6rem 0;display:grid;gap:.55rem}
+.stage{display:flex;gap:.9rem;align-items:flex-start;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.75rem .95rem}
+.num{flex:none;width:1.8rem;height:1.8rem;border-radius:50%;display:grid;place-items:center;font:600 .85rem/1 -apple-system,sans-serif;border:1.5px solid var(--line);color:var(--muted)}
+.stage.done .num{background:var(--done);border-color:var(--done);color:var(--bg)}.stage.on-hold .num{border-color:var(--hold);color:var(--hold)}
+.stage-name{font-weight:600;line-height:1.35}.meta{font-size:.82rem;color:var(--muted);margin-top:.2rem;line-height:1.45}
+.pill{font-size:.7rem;font-weight:600;text-transform:uppercase;letter-spacing:.06em;padding:.12rem .45rem;border-radius:99px;border:1px solid var(--line);color:var(--muted);margin-left:.4rem;vertical-align:.12em}
+.done .pill{color:var(--done);border-color:var(--done)}.on-hold .pill{color:var(--hold);border-color:var(--hold)}
+.table{overflow-x:auto;margin:1.4rem 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:.88rem;line-height:1.5}
+th{text-align:left;font-size:.72rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);padding:.7rem .85rem;border-bottom:1px solid var(--line)}
+td{padding:.7rem .85rem;border-bottom:1px solid var(--line);vertical-align:top}tr:last-child td{border-bottom:0}
+td:first-child{white-space:nowrap;color:var(--muted)}
+.numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.6rem;margin:1.4rem 0}
+.num-cell{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem}
+.num-value{font-size:1.5rem;font-weight:600;line-height:1.2}.num-label{font-size:.85rem;margin-top:.25rem}.num-note{font-size:.75rem;color:var(--muted);margin-top:.15rem}
+footer{margin-top:4rem;padding-top:1.4rem;border-top:1px solid var(--line);font-size:.82rem;color:var(--muted)}
+</style></head>
+<body><main>
+<header><p class="kicker">Case study · product management with AI agents</p>
+<h1>Venue Growth OS</h1><p class="subtitle">How I&#x27;m using a small team of AI agents to find out what to build for small venues, before building it.</p>
+<div class="byline">By Shikhar Chatrath · <a href="https://www.linkedin.com/in/shikharc">LinkedIn</a> · Updated 2026-12-21</div>
+<nav aria-label="Sections"><a href="#the-goal-and-the-question-i-m-testing-now">The goal, and the question I'm testing now</a> <a href="#how-i-set-up-the-ai-team">How I set up the AI team</a> <a href="#what-went-wrong-during-setup-and-how-i-fixed-it">What went wrong during setup, and how I fixed it</a> <a href="#how-i-measure-quality">How I measure quality</a> <a href="#key-decisions-and-why">Key decisions and why</a> <a href="#results-so-far">Results so far</a> <a href="#now-and-next">Now and next</a></nav></header>
+<h2 id="the-goal-and-the-question-i-m-testing-now">The goal, and the question I'm testing now</h2>
+<p>Small businesses in British Columbia, such as event venues, tour operators, restaurants with private dining rooms and small experiences like winery tastings, often win bookings through inquiries: someone emails or messages to ask about a date, a price or a group size. My hunch is that when the reply is slow or unhelpful, the customer books somewhere else. That hunch is what this project tests.</p>
+<p>It started with my own experience. This holiday season I asked 10 restaurants about a group dinner for friends and family. One replied, with a link to a PDF. On my phone it was small print, and I had to read three or four paragraphs to find what I needed. It never directly answered the questions I had listed. That's one person's experience, not evidence, so I went looking for more.</p>
+<p>Through a family member who works in the industry, I spoke with front-office sales staff at two catering and restaurant businesses. For them, answering inquiries is one task among many, so replies wait. Some answers have to be checked with someone else first, and the details often live in a PDF that gets sent as a link.</p>
+<p><strong>The goal is a product that helps these businesses turn more inquiries into bookings.</strong> Before building it, I want evidence that the problem is real and big enough.</p>
+<p>So I test the idea one question at a time. <strong>The question I'm testing now: do these businesses lose customers because they answer inquiries slowly, badly or not at all?</strong> The staff conversations are why the question covers unhelpful answers, not just slow ones. The evidence is what customers already say in public: online reviews and Reddit threads. Reviews have a blind spot: people who gave up after getting no reply often never became customers, so they rarely leave reviews. Reviews also lean towards unhappy customers. So reviews are a rough signal of the problem, not a measurement of how many customers are lost.</p>
+<p>Before gathering any data, I set the bar: at least 60 reviews must describe this problem, roughly 15 for each of the four business types, so each type shows the pattern more than a handful of times, out of an expected 25,000 to 40,000 reviews. Most reviews are about the visit itself, so the test is whether this problem shows up often enough to be a pattern, not what share of all reviews it makes up. If the evidence clears the bar, I'll interview owners and front-office staff through the same industry connection, then write a product spec. If it falls short, I change the question, not the goal: the next one might be about pricing, follow-up or a different kind of business.</p>
+<p>The project is at the setup stage: the agents and safeguards are built, and gathering customer evidence comes next.</p>
+<h2 id="how-i-set-up-the-ai-team">How I set up the AI team</h2>
+<p>An <strong>AI agent</strong> is an AI model given a specific job, the tools to do it, and rules to follow. I split the research between three agents. One gathers and cleans the data. One sorts the reviews by type of complaint. A third checks both, and it runs on a different AI model so it doesn't repeat the sorter's mistakes. Splitting the work lets me test each agent separately and see which one made a mistake.</p>
+<p>The research moves through five steps. Each step has to pass a check before the next one starts:</p>
+<ol class="steps"><li class="step done"><span class="num">1</span><div><div class="step-title">Pick the businesses to study <span class="pill">Done</span></div><div class="step-means">A mix of regions and business types across British Columbia, found through tourism boards and event directories.</div></div></li><li class="step current"><span class="num">2</span><div><div class="step-title">Gather what customers say about them <span class="pill">Ready to start, with a small test batch first</span></div><div class="step-means">Public reviews from Google, TripAdvisor and Yelp, plus Reddit threads.</div></div></li><li class="step "><span class="num">3</span><div><div class="step-title">Sort the reviews by type of complaint <span class="pill">Not started</span></div><div class="step-means">An AI agent labels each review, for example "no reply to my email" or "couldn't get a price".</div></div></li><li class="step "><span class="num">4</span><div><div class="step-title">Check the sorting against my own judgement <span class="pill">Not started</span></div><div class="step-means">A test: the AI must match my own hand-sorting of 30 reviews before its work counts (more below).</div></div></li><li class="step "><span class="num">5</span><div><div class="step-title">Write up what the evidence says <span class="pill">Not started</span></div><div class="step-means">How often each complaint shows up, with real quotes, and an honest call on whether the problem is big enough to build for.</div></div></li></ol>
+<p>The most important rules are <strong>automatic blocks</strong>: code that stops an action outright, so an agent can't break the rule even by mistake. For example, no agent can spend money on data until I approve a budget. Other safeguards are <strong>automatic checks</strong>, which catch a mistake after it happens, and <strong>written rules</strong>, which are instructions the agents follow.</p>
+<h2 id="what-went-wrong-during-setup-and-how-i-fixed-it">What went wrong during setup, and how I fixed it</h2>
+<p>When something goes wrong, I don't just fix it once. I add a safeguard so it can't happen again, and label it by how it's enforced. Three examples:</p>
+<div class="lessons"><div class="lesson"><div class="lesson-problem">The paid tool that collects reviews also returns reviewers' names and profile links, which the project doesn't keep, for privacy</div><div class="lesson-fix">Names are stripped before anything is saved, and an automatic check scans every data file for any that slip through. <span class="pill">automatic check</span></div></div><div class="lesson"><div class="lesson-problem">When an AI agent runs on its own, nobody is there to answer its questions, so it may guess at a decision I should make</div><div class="lesson-fix">Every agent now stops at set checkpoints and hands back a list of the decisions it needs. <span class="pill">written rule</span></div></div><div class="lesson"><div class="lesson-problem">"Ask before spending money" was only an instruction, which an AI agent could misread or forget</div><div class="lesson-fix">An automatic block now stops any paid data request until I approve a budget, and stops it again when the budget runs out. <span class="pill">automatic block</span></div></div></div>
+<h2 id="how-i-measure-quality">How I measure quality</h2>
+<p>Sorting reviews by complaint type takes judgement: is "took a week to hear back" a slow reply or a missing one? So the AI's sorting gets an <strong>eval</strong>, a test that measures how often the AI agrees with a trusted answer.</p>
+<p>I sort 30 reviews by hand first. That's the answer key. The AI then sorts the same 30 without seeing my answers, and it has to match me on at least 27 (90%) before its sorting of the full set counts. That leaves room for a few borderline calls, but not for a pattern of mistakes. If it falls short, I don't show it my answers, or it would copy them instead of applying the definitions. Instead, it tells me which complaint types felt unclear, I define them more precisely, and it tries again.</p>
+<p>Simpler work, like counting reviews or checking that every quote is copied exactly, is done by ordinary code. Code gives the same answer every time, so these steps don't depend on AI judgement.</p>
+<h2 id="key-decisions-and-why">Key decisions and why</h2>
+<div class="lessons"><div class="lesson"><div class="lesson-problem">Sorting reviews by complaint type became its own AI agent's job, and the checker agent runs on a different AI model.</div><div class="lesson-fix">Sorting is where the judgement calls are. A second, different model is less likely to repeat the first one's mistakes.</div></div><div class="lesson"><div class="lesson-problem">If an agent fails the same check twice, it stops and asks me instead of retrying.</div><div class="lesson-fix">Retrying the same failure wastes money. A repeat failure usually means it lacks information only I can give.</div></div><div class="lesson"><div class="lesson-problem">If the evidence for a research question is weak, change the question, not the product goal.</div><div class="lesson-fix">A weak answer still shows where not to build. Testing one assumption at a time keeps the goal and lets the plan move with the evidence.</div></div></div>
+<h2 id="results-so-far">Results so far</h2>
+<div class="numbers"><div class="num-cell"><div class="num-value">129</div><div class="num-label">Businesses picked</div></div><div class="num-cell"><div class="num-value">0</div><div class="num-label">Reviews gathered</div></div><div class="num-cell"><div class="num-value">0 of 60</div><div class="num-label">Reviews about slow, unhelpful or missing replies (bar: 60, set in advance)</div></div></div>
+<p>No reviews have been gathered yet, so there are no findings to report.</p>
+<h2 id="now-and-next">Now and next</h2>
+<p><strong>Now</strong></p>
+<ul><li>Preparing a small test batch of reviews, with a strict spending cap, to check that the data can answer the question before paying for the full set.</li><li>Defining exactly what counts as each type of complaint, so the hand-sorting and the AI's sorting use the same rules.</li></ul>
+<p><strong>Next</strong></p>
+<ul><li>Run the test batch on about 10 businesses and review what comes back.</li><li>Sort the 30-review answer key by hand, then run the eval.</li></ul>
+<footer>Numbers on this page update automatically from the project's data. The project's scripts are in <a href="https://github.com/cshikhar/venue-growth-os-case-study">this page's repository</a> under the MIT license; the written case study is © 2026 Shikhar Chatrath, all rights reserved.</footer>
+</main></body></html>
