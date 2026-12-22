@@ -17,8 +17,10 @@ Conventions this script relies on (also in agents/researcher.md):
 - complaints.md carries the counts block between <!-- counts:start as_of=YYYY-MM-DD --> and
   <!-- counts:end -->, pasted unedited from `check.py counts`.
 - data/businesses.csv: inquiry_channel is one of CHANNELS below, judged as the main way a customer
-  is told to get in touch. inquiry_tool names the tool when inquiry_channel is inquiry_tool, and is
-  empty otherwise. channel_evidence_url is the page the judgement came from. Reviews join to
+  is told to get in touch. inquiry_tool is a tool that captures or answers open inquiries
+  (Tripleseat, Perfect Venue, OpenTable private dining, HoneyBook); booking_system takes bookings but
+  doesn't handle open questions (FareHarbor, Peek, Bookeo). The inquiry_tool column names the tool for
+  either, and is empty otherwise. "no inquiry tool" (H1) excludes booking_system, which is its own row. channel_evidence_url is the page the judgement came from. Reviews join to
   businesses on the business name. independent is yes or no (no for chains, franchises and hotel
   restaurants); the H1/H2 rates count independent businesses only.
 - Review quotes in complaints.md sit inside double quotes ("..." or “...”), copied as one
@@ -40,7 +42,8 @@ TAGS = ["C1", "C2", "C3", "C4", "C5", "C6"]
 REVIEW_COLS = ["business", "segment", "source", "rating", "date", "text", "complaint_tags"]
 BUSINESS_COLS = ["business", "segment", "city", "source_url"]
 CHANNEL_COLS = ["inquiry_channel", "inquiry_tool", "channel_evidence_url", "independent"]
-CHANNELS = ["inquiry_tool", "form_or_email", "instagram_first", "phone_only"]
+CHANNELS = ["inquiry_tool", "booking_system", "form_or_email", "instagram_first", "phone_only"]
+NAMED = ("inquiry_tool", "booking_system")  # channels whose tool name goes in the inquiry_tool column
 MIN_INSTAGRAM_FIRST = 30  # DONE.md A8
 MIN_GROUP_BUSINESSES, MIN_GROUP_REVIEWS = 20, 300  # DONE.md H1/H2: below this, "not enough evidence"
 
@@ -125,9 +128,9 @@ def check_a8(study):
         tool = (r.get("inquiry_tool") or "").strip()
         if ch not in CHANNELS:
             problems.append("row %d: inquiry_channel %r is not one of %s" % (i, ch, "/".join(CHANNELS)))
-        if ch == "inquiry_tool" and not tool:
+        if ch in NAMED and not tool:
             problems.append("row %d: inquiry_tool is empty" % i)
-        if ch != "inquiry_tool" and tool:
+        if ch not in NAMED and tool:
             problems.append("row %d: inquiry_tool set but channel is %s" % (i, ch))
         if not re.match(r"https?://", (r.get("channel_evidence_url") or "").strip()):
             problems.append("row %d: no channel_evidence_url" % i)
@@ -247,7 +250,7 @@ def channel_table(study, rows):
             biz[norm(b.get("business") or "").lower()] = (
                 (b.get("inquiry_channel") or "").strip() or "unclassified", b.get("segment") or "", indep)
     groups = [(c, lambda ch, seg, ind, c=c: ind and ch == c) for c in CHANNELS] + [
-        ("no inquiry tool", lambda ch, seg, ind: ind and ch in CHANNELS and ch != "inquiry_tool"),
+        ("no inquiry tool", lambda ch, seg, ind: ind and ch in ("form_or_email", "instagram_first", "phone_only")),
         ("instagram_first small_experience", lambda ch, seg, ind: ind and ch == "instagram_first" and seg == "small_experience"),
         ("chains and hotel restaurants (comparison)", lambda ch, seg, ind: not ind and ch in CHANNELS),
         ("unclassified", lambda ch, seg, ind: ch not in CHANNELS)]
@@ -270,6 +273,10 @@ def channel_table(study, rows):
         rate = "%.1f" % (100.0 * st["complaints"] / st["reviews"]) if st["reviews"] else "-"
         enough = "yes" if len(st["biz"]) >= MIN_GROUP_BUSINESSES and st["reviews"] >= MIN_GROUP_REVIEWS else "no"
         out.append("| %s | %d | %d | %d | %s | %s |" % (g, len(st["biz"]), st["reviews"], st["complaints"], rate, enough))
+    adoption = Counter(ch for ch, seg, ind in biz.values() if ind)
+    total = sum(adoption.values())
+    out += ["", "Independent businesses on the list by inquiry channel (all %d, with or without reviews): %s." % (
+        total, ", ".join("%s %d" % (c, adoption[c]) for c in CHANNELS + ["unclassified"] if adoption[c]))]
     return out
 
 
