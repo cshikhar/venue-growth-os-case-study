@@ -47,10 +47,14 @@ def inline(text):
 
 
 def markdown(md, tokens):
-    out, para, lst = [], [], None
+    out, para, lst, pairs = [], [], None, []
 
     def flush():
-        nonlocal para, lst
+        nonlocal para, lst, pairs
+        if pairs:
+            out.append('<dl class="pairs">%s</dl>' % "".join(
+                "<dt>%s</dt><dd>%s</dd>" % (inline(k), inline(v)) for k, v in pairs))
+            pairs = []
         if para:
             out.append("<p>%s</p>" % inline(" ".join(para)))
             para = []
@@ -61,6 +65,14 @@ def markdown(md, tokens):
     for line in md.splitlines():
         s = line.strip()
         token = re.fullmatch(r"\{\{(\w+)\}\}", s)
+        pair = re.fullmatch(r"\*\*(.+?)\*\*\s*::\s*(.+)", s)
+        if pair:
+            if para or lst:
+                flush()
+            pairs.append((pair.group(1), pair.group(2)))
+            continue
+        if pairs:
+            flush()
         if not s:
             flush()
         elif token:
@@ -134,7 +146,7 @@ def flow_html(st):
     return '<ol class="steps">%s</ol>' % "".join(steps)
 
 
-INTERNAL_REF = re.compile(r"\s*\([^)]*\b(?:A\d|J\d|DONE\.md|AGENTS\.md|PROGRESS\.md|hook|Tagger|Verifier|Yelp actor)\b[^)]*\)")
+INTERNAL_REF = re.compile(r"\s*\([^)]*\b(?:A\d|J\d|DONE\.md|AGENTS\.md|PROGRESS\.md|hook|Tagger|Verifier|Yelp actor|sources/)[^)]*\)")
 
 
 def personal(text):
@@ -175,6 +187,97 @@ def numbers_html(st):
     cells = "".join('<div class="num-cell"><div class="num-value">%s</div><div class="num-label">%s</div></div>'
                     % (inline(v.replace(" / ", " of ")), inline(labels[k])) for k, v, _ in keep)
     return '<div class="numbers">%s</div>' % cells
+
+
+def ledger_spent():
+    total = 0.0
+    path = ROOT / "research/01-venue-complaints/ledger.csv"
+    if path.exists():
+        for row in csv.DictReader(path.open()):
+            try:
+                total += float(row.get("actual_usd") or 0)
+            except ValueError:
+                pass
+    return total
+
+
+def team_html(st):
+    """Numbers on the AI team itself, counted from the hooks' harness_log.csv. Only subagent events
+    count: blocks of the main session are the owner's own commands, not the team's."""
+    path = st["dir"] / "harness_log.csv"
+    rows = [r for r in csv.DictReader(path.open(newline="", encoding="utf-8"))] if path.exists() else []
+    team = [r for r in rows if r.get("agent") and r["agent"] != "main session"]
+    passes = [r for r in team if r["event"] == "gate_passed"]
+    first = [r for r in passes if r["detail"].startswith("first try")]
+    exceptions = [r for r in passes if "with exception" in r["detail"]]
+    cells = [
+        ("%d of %d" % (len(first), len(passes)) if passes else "none yet", "Stages that passed their checks the first time"),
+        (str(sum(r["event"] == "sent_back" for r in team)), "Times an agent was sent back to fix its work"),
+        (str(sum(r["event"] == "blocked" for r in team)), "Actions the safeguards blocked"),
+        (str(len(exceptions)), "Exceptions I granted to proceed below a target"),
+        ("$%.2f" % ledger_spent(), "Spent on data so far"),
+    ]
+    return '<div class="numbers">%s</div>' % "".join(
+        '<div class="num-cell"><div class="num-value">%s</div><div class="num-label">%s</div></div>'
+        % (inline(v), inline(k)) for v, k in cells)
+
+
+def narrowing_html(st):
+    """The staged path to a target market (config 'narrowing'). A stage is done when the study stage
+    it waits on is done; the first unfinished one is current."""
+    items, current_seen = [], False
+    for n, step in enumerate(CFG["narrowing"], 1):
+        idx = step.get("done_when_stage")
+        done = idx is not None and idx < len(st["stages"]) and st["stages"][idx]["state"] == "done"
+        if done:
+            state, label = "done", "Done"
+        elif not current_seen:
+            current_seen, state, label = True, "current", "Now"
+        else:
+            state, label = "", "Later"
+        items.append('<li class="step %s"><span class="num">%d</span><div><div class="step-title">%s '
+                     '<span class="pill">%s</span></div><div class="step-means">%s</div></div></li>'
+                     % (state, n, inline(step["title"]), label, inline(step["means"])))
+    return '<ol class="steps">%s</ol>' % "".join(items)
+
+
+def model_html():
+    """The operating model: who does the work, what only I decide, and the safeguards between them."""
+    m = CFG["operating_model"]
+    arrow = '<div class="role-arrow" aria-hidden="true">→</div>'
+    agents = arrow.join('<div class="role"><div class="role-name">%s</div><div class="role-job">%s</div></div>'
+                        % (inline(a["name"]), inline(a["job"])) for a in m["agents"])
+    band = lambda title, items, cls: '<div class="band %s"><div class="band-title">%s</div><ul>%s</ul></div>' % (
+        cls, inline(title), "".join("<li>%s</li>" % inline(i) for i in items))
+    return ('<figure class="model">%s<div class="roles">%s</div>%s<figcaption>%s</figcaption></figure>'
+            % (band(m["human_title"], m["human"], "human"), agents,
+               band(m["safeguards_title"], m["safeguards"], "guard"), inline(m["caption"])))
+
+
+def phases_html():
+    """One line: Research (now) -> Discovery -> Build -> Pilot, from config 'lifecycle'."""
+    chips = []
+    for p in CFG["lifecycle"]:
+        running = p["status"].lower() == "running"
+        chips.append('<span class="chip %s">%s%s</span>' % ("current" if running else "", inline(p["phase"]),
+                                                           " · now" if running else ""))
+    return '<div class="flow">%s</div>' % '<span class="arrow">→</span>'.join(chips)
+
+
+def team_line(st):
+    """Plain sentence form of team_html, for the closing section."""
+    path = st["dir"] / "harness_log.csv"
+    rows = [r for r in csv.DictReader(path.open(newline="", encoding="utf-8"))] if path.exists() else []
+    team = [r for r in rows if r.get("agent") and r["agent"] != "main session"]
+    n = lambda e: sum(r["event"] == e for r in team)
+    exc = sum(r["event"] == "gate_passed" and "with exception" in r["detail"] for r in team)
+    return "%d actions blocked, %d pieces of work sent back to fix, %d exceptions granted, $%.2f spent on data." % (
+        n("blocked"), n("sent_back"), exc, ledger_spent())
+
+
+def lifecycle_html():
+    rows = [[p["phase"], p["agents"], p["decides"], p["gate"], p["status"]] for p in CFG["lifecycle"]]
+    return table(["Phase", "AI agents do", "I decide", "Ends when", "Status"], rows)
 
 
 # ---------------------------------------------------------------- page
@@ -223,6 +326,21 @@ td:first-child{white-space:nowrap;color:var(--muted)}
 .numbers{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:.6rem;margin:1.4rem 0}
 .num-cell{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.9rem 1rem}
 .num-value{font-size:1.5rem;font-weight:600;line-height:1.2}.num-label{font-size:.85rem;margin-top:.25rem}.num-note{font-size:.75rem;color:var(--muted);margin-top:.15rem}
+.model{margin:1.6rem 0;display:grid;gap:.7rem}
+.roles{display:flex;align-items:stretch;gap:.4rem;flex-wrap:wrap}
+.role{flex:1 1 10rem;background:var(--card);border:1px solid var(--accent);border-radius:10px;padding:.8rem .9rem}
+.role-name{font:600 .95rem/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;color:var(--accent)}
+.role-job{font-size:.9rem;color:var(--muted);margin-top:.25rem;line-height:1.45}
+.role-arrow{align-self:center;color:var(--muted);font-family:-apple-system,sans-serif}
+.band{border:1px dashed var(--line);border-radius:10px;padding:.7rem .95rem;font-size:.92rem}
+.band.human{border-color:var(--hold)}.band-title{font:600 .72rem/1.4 -apple-system,sans-serif;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);margin-bottom:.3rem}
+.band.human .band-title{color:var(--hold)}.band ul{margin:0;padding-left:1.1rem}.band li{margin:.1rem 0;line-height:1.45}
+figcaption{font-size:.85rem;color:var(--muted);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+@media (max-width:40rem){.role-arrow{display:none}}
+.pairs{display:grid;grid-template-columns:minmax(8rem,13rem) 1fr;gap:.7rem 1.2rem;margin:1.4rem 0;padding:1.1rem 1.2rem;background:var(--card);border:1px solid var(--line);border-radius:10px}
+.pairs dt{font:600 .9rem/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+.pairs dd{margin:0;line-height:1.5;font-size:.97rem}
+@media (max-width:40rem){.pairs{grid-template-columns:1fr;gap:.2rem}.pairs dd{margin-bottom:.7rem}}
 footer{margin-top:4rem;padding-top:1.4rem;border-top:1px solid var(--line);font-size:.82rem;color:var(--muted)}
 """
 
@@ -268,7 +386,7 @@ def leak_scan():
     names = [r["business"].strip() for r in csv.DictReader((ROOT / "research/01-venue-complaints/data/businesses.csv").open())
              if len(r["business"].strip()) >= 4]
     name_res = [(n, re.compile(r"(?<![\w])" + re.escape(n) + r"(?![\w])", re.I)) for n in names]
-    allowed = set(CFG["allowed_dollar_figures"])
+    allowed = set(CFG["allowed_dollar_figures"]) | {"$%.2f" % ledger_spent()}
     for row in csv.DictReader((ROOT / "research/01-venue-complaints/ledger.csv").open()):
         for k in ("estimated_usd", "actual_usd"):
             try:
@@ -334,6 +452,8 @@ def build():
         "numbers": numbers_html(st), "gold": metrics.get("Gold agreement", "not measured yet"),
         "businesses": metrics.get("Businesses", ""), "reviews": metrics.get("Reviews collected", ""),
         "on_topic": metrics.get("On-topic complaint reviews", ""), "spend": metrics.get("Spend", ""), "updated": today,
+        "phases": phases_html(), "team_line": team_line(st),
+        "team": team_html(st), "narrowing": narrowing_html(st), "model": model_html(), "lifecycle": lifecycle_html(),
     }
     body = markdown(md, tokens)
     nav = " ".join('<a href="#%s">%s</a>' % (i, t) for i, t in re.findall(r'<h2 id="([^"]+)">(.*?)</h2>', body))
@@ -349,7 +469,7 @@ def build():
         shutil.copy(ROOT / rel, dest)
     (BUILD / "README.md").write_text(
         "# %s: case study\n\n%s\n\nRead it here: %s\n\n`code/` holds the harness scripts the project runs on: "
-        "approval and notes hooks, the DONE.md checks, the gold-set eval, and the scripts that build the health page "
+        "approval, notes, gate and read-only hooks, the safeguard log, the DONE.md checks, the gold-set eval, and the scripts that build the health page "
         "and this site.\n\nBy %s · %s\n" % (meta.get("title", ""), meta.get("subtitle", ""), CFG["site_url"],
                                             CFG["author"], CFG["linkedin"]), encoding="utf-8")
     (BUILD / "LICENSE").write_text(

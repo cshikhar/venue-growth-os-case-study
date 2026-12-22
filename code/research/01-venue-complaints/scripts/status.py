@@ -54,6 +54,19 @@ def _ceiling():
     return float(m.group(1)) if m else None
 
 
+def _exceptions():
+    """['M1 A8 (2026-12-23): reason', ...] from DECISIONS.md rows starting 'Gate override:'."""
+    path = STUDY / "DECISIONS.md"
+    out = []
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            cells = [c.strip() for c in line.strip().strip("|").split("|")]
+            m = re.match(r"Gate override:\s*(M\d+\s+(?:A\d+[\s,]*)+):?\s*(.*)", cells[1], re.IGNORECASE) if len(cells) > 1 else None
+            if m:
+                out.append("%s (%s): %s" % (m.group(1).strip(), cells[0], m.group(2)))
+    return out
+
+
 def _spent():
     total = 0.0
     for r in _rows(STUDY / "ledger.csv"):
@@ -74,6 +87,7 @@ def status(progress):
     on_topic = [r for r in tagged if (r.get("complaint_tags") or "").strip().lower() != "none"]
     raw = [p for p in (STUDY / "data/raw").glob("*") if p.is_file()] if (STUDY / "data/raw").exists() else []
     ceiling, spent = _ceiling(), _spent()
+    exceptions = _exceptions()
     plan_status = progress.get("M2", "")
 
     def stage(name, done, waiting=False, hold=False, detail=""):
@@ -81,7 +95,10 @@ def status(progress):
         return {"name": name, "state": state, "detail": detail}
 
     stages = [
-        stage("Business list", checks.get("A1") == "PASS", detail="A1 %s" % checks.get("A1", "?")),
+        stage("Business list", checks.get("A1") == "PASS" and (checks.get("A8") == "PASS" or any(e.startswith("M1") for e in exceptions)),
+              waiting=checks.get("A1") == "PASS",
+              detail="A1 %s · A8 %s%s" % (checks.get("A1", "?"), checks.get("A8", "?"),
+                                          " (exception)" if any(e.startswith("M1") for e in exceptions) else "")),
         stage("Scraper plan", ceiling is not None, waiting=bool(plan_status), hold=plan_status.lower().startswith("on hold"),
               detail="signed off" if ceiling is not None else (plan_status or "not written")),
         stage("Scrape", bool(raw) and spent > 0, detail="%d raw files" % len(raw)),
@@ -101,6 +118,7 @@ def status(progress):
         ("Gold agreement", gold_text, "bar 27 of 30 (A7)"),
         ("Spend", "$%.2f" % spent + (" of $%.2f ceiling" % ceiling if ceiling is not None else ""),
          "no spending signed off" if ceiling is None else ""),
+        ("Exceptions", "; ".join(exceptions) or "none", "stages that proceeded below a volume bar, by Shikhar's gate override"),
         ("Checks", " · ".join("%s %s" % (k, v) for k, v in sorted(checks.items())), "scripts/check.py"),
     ]
 

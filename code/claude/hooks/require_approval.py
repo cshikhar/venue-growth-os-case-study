@@ -3,9 +3,15 @@
 
 Blocks (exit 2, reason on stderr):
 1. Bash commands that look like a paid scraper call (apify, outscraper, scripts/scrape_*)
-   unless the active study folder has a non-empty APPROVED file, and the spend in
-   that study's ledger.csv is still under the APPROVED ceiling_usd.
+   unless the active study folder has a non-empty APPROVED file, ledger.csv has a pending
+   row (an estimate, no actual yet) for a run in APPROVED's approved_runs, and what the
+   ledger commits (actual cost, or the estimate where no actual is logged) fits under
+   APPROVED's ceiling_usd. Known gap: two calls made before the first actual is logged
+   both count as the one estimate.
 2. Any attempt by an agent to create, edit, move or delete an APPROVED file.
+3. Any subagent writing a "Gate override:" line (in a file edit or a terminal command).
+   Overrides let a stage proceed below a volume bar, so only Shikhar writes them, from the
+   main session. Subagent events carry agent_id; main-session events don't.
 
 The active study is read from the "Active study:" line in the root CLAUDE.md.
 This is a guardrail, not a sandbox: it matches command text, so keep every paid
@@ -18,11 +24,18 @@ import re
 import sys
 from pathlib import Path
 
+from harness_log import log
+
 PAID = re.compile(r"apify|outscraper|scripts/scrape_\w*", re.IGNORECASE)
 TOUCHES_APPROVED = re.compile(r"\bAPPROVED\b")
+GATE_OVERRIDE = re.compile(r"gate\s+override\s*:", re.IGNORECASE)
+
+
+AGENT = ""  # set in main() from the event, for the harness log
 
 
 def block(msg):
+    log("require_approval", "blocked", agent=AGENT, detail=msg)
     sys.stderr.write("BLOCKED by .claude/hooks/require_approval.py: " + msg + "\n")
     sys.exit(2)
 
@@ -45,17 +58,41 @@ def parse_approved(path):
     return fields
 
 
-def ledger_spend(path):
+def money(value):
+    try:
+        return float(str(value).replace("$", "").strip())
+    except ValueError:
+        return None
+
+
+def ledger(path):
+    """(committed_usd, pending_rows, problems).
+
+    committed counts each row's actual_usd, or its estimated_usd while no actual is logged,
+    so a run whose cost was never written down still counts against the ceiling.
+    pending rows have an estimate and no actual yet: runs that are about to happen.
+    """
     if not path.exists():
-        return 0.0
-    total = 0.0
+        return 0.0, [], []
+    committed, pending, problems = 0.0, [], []
     with path.open(newline="") as f:
         for row in csv.DictReader(f):
-            try:
-                total += float(row.get("actual_usd") or 0)
-            except ValueError:
-                pass
-    return total
+            rid = (row.get("run_id") or "").strip() or "?"
+            actual = (row.get("actual_usd") or "").strip()
+            if actual:
+                value = money(actual)
+                if value is None:
+                    problems.append("run %s has an unreadable actual_usd" % rid)
+                    continue
+                committed += value
+                continue
+            est = money(row.get("estimated_usd") or "")
+            if est is None:
+                problems.append("run %s has no actual_usd and no readable estimated_usd" % rid)
+                continue
+            committed += est
+            pending.append(rid)
+    return committed, pending, problems
 
 
 def main():
@@ -63,9 +100,15 @@ def main():
         event = json.load(sys.stdin)
     except ValueError:
         return  # not our business; never break the tool on bad input
+    global AGENT
+    AGENT = str(event.get("agent_type") or "")
     tool = event.get("tool_name", "")
     inp = event.get("tool_input", {}) or {}
     root = Path(os.environ.get("CLAUDE_PROJECT_DIR") or event.get("cwd") or ".")
+
+    if event.get("agent_id") and GATE_OVERRIDE.search(json.dumps(inp)):
+        block("only Shikhar writes gate overrides. Say in your hand-back which check is below its "
+              "bar and why, and ask Shikhar to decide.")
 
     if tool in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         target = inp.get("file_path") or inp.get("notebook_path") or ""
@@ -97,10 +140,20 @@ def main():
         ceiling = float(fields.get("ceiling_usd", ""))
     except ValueError:
         block("APPROVED has no valid 'ceiling_usd:' line. Ask Shikhar to add one.")
-    spent = ledger_spend(study / "ledger.csv")
-    if spent >= ceiling:
-        block("ledger.csv shows $%.2f spent, which reaches the approved ceiling of $%.2f. "
-              "Stop and ask Shikhar." % (spent, ceiling))
+    committed, pending, problems = ledger(study / "ledger.csv")
+    if problems:
+        block("ledger.csv can't be read safely: %s. Fix the row (an estimate before a run, "
+              "the actual after it), then retry." % "; ".join(problems))
+    approved_runs = [r.strip() for r in re.split(r"[,\s]+", fields.get("approved_runs", "")) if r.strip()]
+    usable = [r for r in pending if not approved_runs or r in approved_runs]
+    if not usable:
+        block("no pending run in ledger.csv%s. Before each paid call, add a ledger row with run_id "
+              "and estimated_usd and leave actual_usd empty. After the run, fill in actual_usd. If a "
+              "planned run is dropped, set its actual_usd to 0."
+              % (" for an approved run (%s)" % ", ".join(approved_runs) if approved_runs else ""))
+    if committed > ceiling:
+        block("ledger.csv commits $%.2f (actual cost, or the estimate where no actual is logged yet), "
+              "which is over the approved ceiling of $%.2f. Stop and ask Shikhar." % (committed, ceiling))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Deterministic checks for DONE.md A1, A2, A3, A4 and A6.
+"""Deterministic checks for DONE.md A1, A2, A3, A4, A6 and A8.
 
 Same input, same answer, every run. A5 and J1-J5 need judgement and stay with the Verifier.
 
 Usage (from the study folder):
   python3 scripts/check.py                  run every check
-  python3 scripts/check.py A1 A3            run some checks
+  python3 scripts/check.py A1 A8            run some checks
   python3 scripts/check.py counts           print the counts block for complaints.md
   python3 scripts/check.py counts --as-of 2026-12-21
 
@@ -16,6 +16,11 @@ Conventions this script relies on (also in agents/researcher.md):
 - data/reviews.csv: date is YYYY-MM-DD. complaint_tags is "none" or tags joined by ";" (e.g. "C1;C4").
 - complaints.md carries the counts block between <!-- counts:start as_of=YYYY-MM-DD --> and
   <!-- counts:end -->, pasted unedited from `check.py counts`.
+- data/businesses.csv: inquiry_channel is one of CHANNELS below, judged as the main way a customer
+  is told to get in touch. inquiry_tool names the tool when inquiry_channel is inquiry_tool, and is
+  empty otherwise. channel_evidence_url is the page the judgement came from. Reviews join to
+  businesses on the business name. independent is yes or no (no for chains, franchises and hotel
+  restaurants); the H1/H2 rates count independent businesses only.
 - Review quotes in complaints.md sit inside double quotes ("..." or “...”), copied as one
   unbroken span: no ellipses, no edits.
 """
@@ -34,6 +39,10 @@ SOURCES = ["google", "tripadvisor", "yelp"]
 TAGS = ["C1", "C2", "C3", "C4", "C5", "C6"]
 REVIEW_COLS = ["business", "segment", "source", "rating", "date", "text", "complaint_tags"]
 BUSINESS_COLS = ["business", "segment", "city", "source_url"]
+CHANNEL_COLS = ["inquiry_channel", "inquiry_tool", "channel_evidence_url", "independent"]
+CHANNELS = ["inquiry_tool", "form_or_email", "instagram_first", "phone_only"]
+MIN_INSTAGRAM_FIRST = 30  # DONE.md A8
+MIN_GROUP_BUSINESSES, MIN_GROUP_REVIEWS = 20, 300  # DONE.md H1/H2: below this, "not enough evidence"
 
 # Reviewer data that must never appear anywhere in data/.
 REVIEWER_KEY = re.compile(
@@ -100,6 +109,35 @@ def check_a1(study):
             problems.append("segment %s has %d, need 15" % (s, seg[s]))
     detail = "%d businesses; %s" % (len(rows), ", ".join("%s %d" % (s, seg[s]) for s in SEGMENTS))
     report("A1", not problems, detail + ("" if not problems else " | " + "; ".join(problems[:10])))
+
+
+# ---------------------------------------------------------------- A8
+def check_a8(study):
+    path = study / "data/businesses.csv"
+    if not path.exists():
+        return report("A8", None, "data/businesses.csv does not exist")
+    cols, rows = read_csv(path)
+    problems = ["missing column " + c for c in CHANNEL_COLS if c not in cols]
+    if problems:
+        return report("A8", False, "inquiry channels not recorded | " + "; ".join(problems))
+    for i, r in enumerate(rows, start=2):
+        ch = (r.get("inquiry_channel") or "").strip()
+        tool = (r.get("inquiry_tool") or "").strip()
+        if ch not in CHANNELS:
+            problems.append("row %d: inquiry_channel %r is not one of %s" % (i, ch, "/".join(CHANNELS)))
+        if ch == "inquiry_tool" and not tool:
+            problems.append("row %d: inquiry_tool is empty" % i)
+        if ch != "inquiry_tool" and tool:
+            problems.append("row %d: inquiry_tool set but channel is %s" % (i, ch))
+        if not re.match(r"https?://", (r.get("channel_evidence_url") or "").strip()):
+            problems.append("row %d: no channel_evidence_url" % i)
+        if (r.get("independent") or "").strip().lower() not in ("yes", "no"):
+            problems.append("row %d: independent is not yes or no" % i)
+    by = Counter((r.get("inquiry_channel") or "").strip() for r in rows)
+    if by["instagram_first"] < MIN_INSTAGRAM_FIRST:
+        problems.append("only %d instagram_first businesses, need %d" % (by["instagram_first"], MIN_INSTAGRAM_FIRST))
+    detail = "%d businesses; %s" % (len(rows), ", ".join("%s %d" % (c, by[c]) for c in CHANNELS))
+    report("A8", not problems, detail + ("" if not problems else " | " + "; ".join(problems[:10])))
 
 
 # ---------------------------------------------------------------- A2
@@ -194,8 +232,45 @@ def counts_block(study, as_of):
              "|---" * (len(cols) + 1) + "|"]
     for label in TAGS + ["any", "all reviews"]:
         lines.append("| %s | " % label + " | ".join(str(table[label][c]) for c in cols) + " |")
+    lines += [""] + channel_table(study, rows)
     lines.append("<!-- counts:end -->")
     return "\n".join(lines)
+
+
+def channel_table(study, rows):
+    """H1/H2: complaint rate per 100 reviews by inquiry channel. Reviews join to businesses by name."""
+    path = study / "data/businesses.csv"
+    biz = {}
+    if path.exists():
+        for b in read_csv(path)[1]:
+            indep = (b.get("independent") or "yes").strip().lower() != "no"
+            biz[norm(b.get("business") or "").lower()] = (
+                (b.get("inquiry_channel") or "").strip() or "unclassified", b.get("segment") or "", indep)
+    groups = [(c, lambda ch, seg, ind, c=c: ind and ch == c) for c in CHANNELS] + [
+        ("no inquiry tool", lambda ch, seg, ind: ind and ch in CHANNELS and ch != "inquiry_tool"),
+        ("instagram_first small_experience", lambda ch, seg, ind: ind and ch == "instagram_first" and seg == "small_experience"),
+        ("chains and hotel restaurants (comparison)", lambda ch, seg, ind: not ind and ch in CHANNELS),
+        ("unclassified", lambda ch, seg, ind: ch not in CHANNELS)]
+    stats = {g: {"biz": set(), "reviews": 0, "complaints": 0} for g, _ in groups}
+    for r in rows:
+        name = norm(r.get("business") or "").lower()
+        ch, seg, ind = biz.get(name, ("unclassified", r.get("segment") or "", True))
+        on_topic = bool(parse_tags(r.get("complaint_tags")))
+        for g, test in groups:
+            if test(ch, seg, ind):
+                stats[g]["biz"].add(name)
+                stats[g]["reviews"] += 1
+                stats[g]["complaints"] += on_topic
+    out = ["Complaint rate by inquiry channel (H1, H2), independent businesses only. A group needs %d "
+           "businesses and %d reviews for a conclusion." % (MIN_GROUP_BUSINESSES, MIN_GROUP_REVIEWS), "",
+           "| group | businesses | reviews | complaint reviews | per 100 reviews | enough evidence |",
+           "|---|---|---|---|---|---|"]
+    for g, _ in groups:
+        st = stats[g]
+        rate = "%.1f" % (100.0 * st["complaints"] / st["reviews"]) if st["reviews"] else "-"
+        enough = "yes" if len(st["biz"]) >= MIN_GROUP_BUSINESSES and st["reviews"] >= MIN_GROUP_REVIEWS else "no"
+        out.append("| %s | %d | %d | %d | %s | %s |" % (g, len(st["biz"]), st["reviews"], st["complaints"], rate, enough))
+    return out
 
 
 def check_a4_a6(study, which):
@@ -233,7 +308,7 @@ def report_narrative_note():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", nargs="*", help="A1 A2 A3 A4 A6, or 'counts'")
+    ap.add_argument("what", nargs="*", help="A1 A2 A3 A4 A6 A8, or 'counts'")
     ap.add_argument("--as-of", help="YYYY-MM-DD for the last-24-months cut (counts only). Default today.")
     ap.add_argument("--study", help="study folder (default: the folder above scripts/)")
     args = ap.parse_args()
@@ -244,10 +319,12 @@ def main():
         print(counts_block(study, as_of))
         return 0
 
-    which = [w.upper() for w in args.what] or ["A1", "A2", "A3", "A4", "A6"]
+    which = [w.upper() for w in args.what] or ["A1", "A2", "A3", "A4", "A6", "A8"]
     print("study: %s" % study)
     if "A1" in which:
         check_a1(study)
+    if "A8" in which:
+        check_a8(study)
     if "A2" in which:
         check_a2(study)
     if "A3" in which:
